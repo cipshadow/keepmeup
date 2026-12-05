@@ -3,6 +3,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class FakeTimer:
@@ -78,6 +79,43 @@ class TimerExpiryTests(unittest.TestCase):
         self.app._apply_timer_expiry(self.app_module.TIMER_ACTION_OFF)
 
         self.assertEqual(self.events, ["off"])
+
+    def test_power_actions_can_be_selected_and_run_only_at_expiry(self):
+        for label, event_id in [("Shut Down Mac", b"shut"), ("Sleep Mac", b"slep")]:
+            with self.subTest(action=label):
+                self.events.clear()
+                self.check_timer_power_action(label, event_id)
+
+    def check_timer_power_action(self, label, event_id):
+        def choose(title, prompt, choices):
+            if title == "KeepMeUp timer":
+                return self.app_module.MODE_SCREEN_AWAKE
+            self.assertEqual(
+                [label for label, _ in choices],
+                ["Turn KeepMeUp off", "Awake - screen off", "Lock Mac",
+                 "Shut Down Mac", "Sleep Mac"],
+            )
+            return dict(choices)[label]
+
+        self.app._choose_from_list = choose
+        self.app._ask_timer_minutes = lambda: 5
+        self.app.start_screen_awake = lambda: True
+        self.app._request_mac_power_action = lambda event, _: self.events.append(event)
+        self.app.cancel_timer_item = FakeMenuItem("Cancel timer")
+        self.app.mode_timer = None
+
+        with patch.object(self.app_module, "log"):
+            self.app.configure_timer(None)
+            timer = self.app.mode_timer
+            self.assertTrue(timer.started)
+            self.assertEqual(timer.interval, 300)
+            self.assertEqual(self.events, ["off"])
+
+            timer.callback(timer)
+
+        self.assertTrue(timer.stopped)
+        self.assertIsNone(self.app.mode_timer)
+        self.assertEqual(self.events, ["off", "off", event_id])
 
     def test_timer_is_not_scheduled_when_its_mode_cannot_start(self):
         choices = iter([

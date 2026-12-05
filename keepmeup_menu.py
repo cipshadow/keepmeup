@@ -4,6 +4,7 @@ keep the Mac awake while letting the screen turn off (and actively force the
 screen off after a short idle period, waking on input like normal)."""
 import os
 import re
+import struct
 import subprocess
 import sys
 
@@ -32,6 +33,16 @@ MODE_DEVICE_AWAKE = "device_awake"
 TIMER_ACTION_OFF = "off"
 TIMER_ACTION_SCREEN_OFF = "screen_off"
 TIMER_ACTION_LOCK = "lock"
+TIMER_ACTION_SHUT_DOWN = "shut_down"
+TIMER_ACTION_SLEEP = "sleep"
+
+TIMER_ACTION_TITLES = {
+    TIMER_ACTION_OFF: "Turn KeepMeUp off",
+    TIMER_ACTION_SCREEN_OFF: "Awake - screen off",
+    TIMER_ACTION_LOCK: "Lock Mac",
+    TIMER_ACTION_SHUT_DOWN: "Shut Down Mac",
+    TIMER_ACTION_SLEEP: "Sleep Mac",
+}
 
 CGSESSION_PATH = (
     "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
@@ -163,9 +174,7 @@ class KeepMeUp(rumps.App):
         action = self._choose_from_list(
             "When the timer ends",
             "What should happen when the timer ends?",
-            [("Turn KeepMeUp off", TIMER_ACTION_OFF),
-             ("Awake - screen off", TIMER_ACTION_SCREEN_OFF),
-             ("Lock Mac", TIMER_ACTION_LOCK)],
+            [(title, action) for action, title in TIMER_ACTION_TITLES.items()],
         )
         if action is None:
             return
@@ -186,7 +195,7 @@ class KeepMeUp(rumps.App):
         rumps.notification(
             "KeepMeUp timer started",
             f"{self._mode_title(mode)} for {minutes} minute{'s' if minutes != 1 else ''}",
-            f"Then: {self._timer_action_title(action)}",
+            f"Then: {TIMER_ACTION_TITLES[action]}",
         )
         log(f"Timer started: {mode} for {minutes} minutes, then {action}")
 
@@ -223,6 +232,12 @@ class KeepMeUp(rumps.App):
         elif action == TIMER_ACTION_LOCK:
             self.stop_all()
             self._lock_mac()
+        elif action == TIMER_ACTION_SHUT_DOWN:
+            self.stop_all()
+            self._request_mac_power_action(b"shut", "shut down Mac")
+        elif action == TIMER_ACTION_SLEEP:
+            self.stop_all()
+            self._request_mac_power_action(b"slep", "put Mac to sleep")
         else:
             self.stop_all()
             rumps.notification("KeepMeUp timer finished", "KeepMeUp turned off", "")
@@ -235,17 +250,28 @@ class KeepMeUp(rumps.App):
             log(f"Error locking Mac: {e}")
             rumps.notification("KeepMeUp Error", "Failed to lock Mac", str(e))
 
+    def _request_mac_power_action(self, event_id, description):
+        from Foundation import NSAppleEventDescriptor, NSAppleEventSendNoReply
+
+        # Address loginwindow through the system process serial number (Apple QA1134).
+        system_process = struct.pack("=II", 0, 1)
+        target = NSAppleEventDescriptor.descriptorWithDescriptorType_bytes_length_(
+            int.from_bytes(b"psn ", "big"), system_process, len(system_process)
+        )
+        event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID_(
+            int.from_bytes(b"aevt", "big"), int.from_bytes(event_id, "big"), target, -1, 0
+        )
+        _, error = event.sendEventWithOptions_timeout_error_(NSAppleEventSendNoReply, 5, None)
+        if error is not None:
+            detail = error.localizedDescription()
+            log(f"Could not {description}: {detail}")
+            rumps.notification("KeepMeUp Error", f"Could not {description}", detail)
+        else:
+            log(f"Requested to {description} after timer expiry")
+
     @staticmethod
     def _mode_title(mode):
         return "Awake - screen on" if mode == MODE_SCREEN_AWAKE else "Awake - screen off"
-
-    @staticmethod
-    def _timer_action_title(action):
-        return {
-            TIMER_ACTION_OFF: "Turn KeepMeUp off",
-            TIMER_ACTION_SCREEN_OFF: "Awake - screen off",
-            TIMER_ACTION_LOCK: "Lock Mac",
-        }[action]
 
     @staticmethod
     def _choose_from_list(title, prompt, choices):
