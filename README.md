@@ -56,9 +56,10 @@ options:
 
 - **Awake - screen on** — display and system both stay awake indefinitely.
   Icon becomes a solid filled sun.
-- **Awake - screen off** — the Mac won't idle-sleep, but the display turns off
-  after 1 minute of no input (and wakes on the next input, then turns off again
-  after another idle minute). Icon becomes an outlined sun with a centre dot.
+- **Awake - screen off** — the Mac stays awake and the display can turn off
+  after 1 minute of no input. Apps that ask macOS to keep the display awake,
+  such as video players, defer the screen-off action until they release that
+  request. Icon becomes an outlined sun with a centre dot.
 - **Off** — both stopped. Icon returns to the outline sun.
 
 Use the **Timer** submenu to select a temporary mode, a custom number of
