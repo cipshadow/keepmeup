@@ -63,8 +63,10 @@ options:
 
 Use the **Timer** submenu to select a temporary mode, a custom number of
 minutes, and an end action. The end action can turn KeepMeUp off, switch to
-screen-off mode, or lock the Mac. Choosing a mode manually cancels an active
-timer and shows a notification. Timers reset after a restart.
+screen-off mode, lock the Mac, shut down the Mac, or put it to sleep. **Sleep Mac**
+ends the keep-awake session and puts the whole Mac to sleep. Choosing a mode
+manually cancels an active timer and shows a notification. Timers reset after a
+restart.
 
 "Quit" stops the app.
 
