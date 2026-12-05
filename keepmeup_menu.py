@@ -57,6 +57,9 @@ IDLE_POLL_INTERVAL_SECONDS = 5
 IDLE_RESET_THRESHOLD_SECONDS = 3
 
 HID_IDLE_TIME_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
+DISPLAY_SLEEP_ASSERTION_RE = re.compile(
+    r'^[ \t]*PreventUserIdleDisplaySleep[ \t]+([01])[ \t]*$', re.MULTILINE
+)
 
 
 def log(msg):
@@ -79,6 +82,20 @@ def get_idle_seconds():
     except Exception as e:
         log(f"Error reading idle time: {e}")
         return 0
+
+
+def can_idle_display():
+    """Only force the display off when macOS confirms there is no display assertion."""
+    try:
+        output = subprocess.run(
+            ["/usr/bin/pmset", "-g", "assertions"],
+            capture_output=True, text=True, check=True, timeout=2,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Error reading display sleep assertions: {e}")
+        return False
+    match = DISPLAY_SLEEP_ASSERTION_RE.search(output)
+    return match is not None and match.group(1) == "0"
 
 
 class KeepMeUp(rumps.App):
@@ -391,7 +408,11 @@ class KeepMeUp(rumps.App):
 
         idle_seconds = get_idle_seconds()
 
-        if not self.screen_forced_off and idle_seconds >= IDLE_OFF_THRESHOLD_SECONDS:
+        if (
+            not self.screen_forced_off
+            and idle_seconds >= IDLE_OFF_THRESHOLD_SECONDS
+            and can_idle_display()
+        ):
             try:
                 subprocess.run(["pmset", "displaysleepnow"], check=True)
                 self.screen_forced_off = True

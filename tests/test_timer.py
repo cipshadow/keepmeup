@@ -135,5 +135,58 @@ class TimerExpiryTests(unittest.TestCase):
         self.assertIsNone(self.app.mode_timer)
 
 
+class DisplayIdleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app_module = load_app_module()
+
+    def setUp(self):
+        self.app = self.app_module.KeepMeUp.__new__(self.app_module.KeepMeUp)
+        self.app.mode = self.app_module.MODE_DEVICE_AWAKE
+        self.app.screen_forced_off = False
+        self.query = ["/usr/bin/pmset", "-g", "assertions"]
+        self.force_off = ["pmset", "displaysleepnow"]
+
+    def test_video_defers_screen_off_until_the_display_assertion_is_released(self):
+        playing = types.SimpleNamespace(stdout=(
+            "Assertion status system-wide:\n"
+            "   PreventUserIdleDisplaySleep    1\n"
+            "   PreventUserIdleSystemSleep     1\n"
+            "Listed by owning process:\n"
+            '   pid 710(VLC): NoDisplaySleepAssertion named: "VLC media playback"\n'
+        ))
+        paused = types.SimpleNamespace(stdout=(
+            "Assertion status system-wide:\n"
+            "   PreventUserIdleDisplaySleep    0\n"
+            "   PreventUserIdleSystemSleep     1\n"
+        ))
+        with (
+            patch.object(self.app_module, "get_idle_seconds", return_value=65),
+            patch.object(self.app_module, "log"),
+            patch.object(self.app_module.subprocess, "run", side_effect=[playing, paused, None]) as run,
+        ):
+            self.app._poll_idle(None)
+            self.assertFalse(self.app.screen_forced_off)
+            self.app._poll_idle(None)
+            self.assertTrue(self.app.screen_forced_off)
+
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [self.query, self.query, self.force_off],
+        )
+
+    def test_unavailable_assertion_status_does_not_force_screen_off(self):
+        with (
+            patch.object(self.app_module, "get_idle_seconds", return_value=65),
+            patch.object(self.app_module, "log"),
+            patch.object(self.app_module.subprocess, "run", side_effect=OSError) as run,
+        ):
+            self.app._poll_idle(None)
+
+        self.assertFalse(self.app.screen_forced_off)
+        self.assertEqual(run.call_args.args[0], self.query)
+        self.assertEqual(run.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
