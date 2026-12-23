@@ -55,7 +55,7 @@ jobs:
           name: KeepMeUp-${{ github.ref_name }}-universal2
           path: release
       - name: Publish unsigned release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.3.3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v2.3.3
         with:
           files: |
             release/*.dmg
