@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 class FakeTimer:
     def __init__(self, callback, interval):
+        self._nstimer = self
         self.callback = callback
         self.interval = interval
         self.started = False
@@ -15,6 +16,7 @@ class FakeTimer:
 
     def start(self):
         self.started = True
+        self.callback(self)
 
     def stop(self):
         self.stopped = True
@@ -26,6 +28,9 @@ class FakeApp:
 
 
 class FakeMenuItem:
+    def add(self, item):
+        pass
+
     def __init__(self, title, callback=None):
         self.title = title
         self.callback = callback
@@ -42,6 +47,11 @@ def load_app_module():
         quit_application=lambda: None,
     )
     sys.modules["rumps"] = fake_rumps
+    loop = types.SimpleNamespace(addTimer_forMode_=lambda *args: None)
+    sys.modules["Foundation"] = types.SimpleNamespace(
+        NSRunLoop=types.SimpleNamespace(currentRunLoop=lambda: loop),
+        NSRunLoopCommonModes="common",
+    )
     sys.modules["AppKit"] = types.SimpleNamespace(
         NSApplication=types.SimpleNamespace(sharedApplication=lambda: fake_application),
         NSApplicationActivationPolicyAccessory=1,
@@ -104,13 +114,14 @@ class TimerExpiryTests(unittest.TestCase):
         self.app.cancel_timer_item = FakeMenuItem("Cancel timer")
         self.app.mode_timer = None
 
-        with patch.object(self.app_module, "log"):
+        with patch.object(self.app_module, "log"), patch.object(self.app_module.time, "monotonic", return_value=0) as clock:
             self.app.configure_timer(None)
             timer = self.app.mode_timer
             self.assertTrue(timer.started)
-            self.assertEqual(timer.interval, 300)
+            self.assertEqual(self.app.timer_deadline, 300)
             self.assertEqual(self.events, ["off"])
 
+            clock.return_value = 300
             timer.callback(timer)
 
         self.assertTrue(timer.stopped)
@@ -133,6 +144,94 @@ class TimerExpiryTests(unittest.TestCase):
         self.app.configure_timer(None)
 
         self.assertIsNone(self.app.mode_timer)
+
+
+class TimerStateTests(unittest.TestCase):
+    def setUp(self):
+        m = self.m = load_app_module()
+        for target, name in [(m, "log"), (m.subprocess, "Popen"), (m, "get_idle_seconds")]:
+            mock = self.start_patch(target, name)
+            if name == "get_idle_seconds":
+                mock.return_value = 0
+        self.run = self.start_patch(m.subprocess, "run")
+        self.clock = self.start_patch(m.time, "monotonic", return_value=100)
+        self.app = m.KeepMeUp()
+        self.app._set_icon = lambda *args, **kwargs: None
+        self.events = []
+        self.app._lock_mac = lambda: self.events.append("lock")
+        self.app._request_mac_power_action = lambda event, _: self.events.append(event)
+
+    def start_patch(self, target, name, **kwargs):
+        patcher = patch.object(target, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def start(self, mode, action):
+        choices = iter([mode, action])
+        self.app._choose_from_list = lambda *args: next(choices)
+        self.app._ask_timer_minutes = lambda: 120
+        self.app.configure_timer(None)
+        return self.app.mode_timer
+
+    def check_mode(self, mode):
+        app = self.app
+        self.assertEqual(app.mode, mode)
+        self.assertEqual(app.idle_timer is not None, mode == "device_awake")
+        self.assertEqual(app.process is not None, mode != "off")
+        self.assertEqual([app.screen_awake_item.state, app.device_awake_item.state,
+                          app.off_item.state], [mode == "screen_awake",
+                                               mode == "device_awake", mode == "off"])
+
+    def test_immediate_display_sleep_and_countdown(self):
+        self.app.select_device_awake(None)
+        self.run.assert_called_once_with(["pmset", "displaysleepnow"], check=True)
+        self.check_mode("device_awake")
+        timer = self.start("device_awake", "screen_off")
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.app.title, "2:00:00")
+        self.clock.return_value += 3601.4
+        timer.callback(timer)
+        self.assertEqual(self.app.title, "59:59")
+        self.clock.return_value += 3600
+        timer.callback(timer)
+        self.assertEqual(self.run.call_count, 3)
+        self.assertEqual(self.app.title, "")
+        self.check_mode("device_awake")
+
+    def test_all_modes_and_actions(self):
+        for mode in ("screen_awake", "device_awake"):
+            for action in self.m.TIMER_ACTION_TITLES:
+                with self.subTest(mode=mode, action=action):
+                    self.events.clear()
+                    timer = self.start(mode, action)
+                    self.clock.return_value += 7199.99
+                    timer.callback(timer)
+                    self.check_mode(mode)
+                    self.assertEqual(self.events, [])
+                    self.clock.return_value += 0.02
+                    timer.callback(timer)
+                    timer.callback(timer)
+                    self.check_mode("device_awake" if action == "screen_off" else "off")
+                    self.assertTrue(timer.stopped)
+                    self.assertEqual(self.events, {"sleep": [b"slep"], "shut_down": [b"shut"],
+                                                   "lock": ["lock"]}.get(action, []))
+
+    def test_manual_changes_cancel_and_stale_callbacks_are_ignored(self):
+        for method, expected in [(self.app.select_off, "off"),
+                                 (self.app.select_device_awake, "device_awake"),
+                                 (self.app.select_screen_awake, "screen_awake"),
+                                 (self.app.cancel_timer, "screen_awake")]:
+            old = self.start("device_awake", "shut_down")
+            current = self.start("screen_awake", "sleep")
+            self.clock.return_value += 7201
+            old.callback(old)
+            self.assertIs(self.app.mode_timer, current)
+            method(None)
+            self.assertEqual(self.app.title, "")
+            current.callback(current)
+            self.check_mode(expected)
+            self.assertEqual(self.events, [])
+            self.assertIsNone(self.app.mode_timer)
 
 
 class DisplayIdleTests(unittest.TestCase):
