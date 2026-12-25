@@ -71,14 +71,15 @@ options:
 
 - **Awake - screen on** — display and system both stay awake indefinitely.
   Icon becomes a solid filled sun.
-- **Awake - screen off** — the Mac stays awake and the display can turn off
-  after 1 minute of no input. Apps that ask macOS to keep the display awake,
-  such as video players, defer the screen-off action until they release that
-  request. Icon becomes an outlined sun with a centre dot.
+- **Awake - screen off** — turns the display off immediately, even during
+  video playback. The Mac stays awake. After you wake the display with input,
+  it turns off again after a minute of inactivity unless an app holds a display
+  wake request. Icon becomes an outlined sun with a centre dot.
 - **Off** — both stopped. Icon returns to the outline sun.
 
 Use the **Timer** submenu to select a temporary mode, a custom number of
-minutes, and an end action. The end action can turn KeepMeUp off, switch to
+minutes, and an end action. The menu bar shows the remaining time as
+H:MM:SS or MM:SS until the timer ends or is cancelled. The end action can turn KeepMeUp off, switch to
 screen-off mode, lock the Mac, shut down the Mac, or put it to sleep. **Sleep Mac**
 ends the keep-awake session and puts the whole Mac to sleep. Choosing a mode
 manually cancels an active timer and shows a notification. Timers reset after a

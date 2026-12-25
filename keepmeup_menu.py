@@ -2,6 +2,9 @@
 """KeepMeUp - Menu bar app with two power modes: keep the screen awake, or
 keep the Mac awake while letting the screen turn off (and actively force the
 screen off after a short idle period, waking on input like normal)."""
+import math
+import ctypes
+import time
 import os
 import re
 import struct
@@ -111,6 +114,7 @@ class KeepMeUp(rumps.App):
         self.idle_timer = None
         self.mode_timer = None
         self.timer_action = None
+        self.timer_deadline = None
         self.screen_forced_off = False
 
         log("KeepMeUp app initialized")
@@ -206,8 +210,17 @@ class KeepMeUp(rumps.App):
             return
 
         self.timer_action = action
-        self.mode_timer = rumps.Timer(self._timer_expired, minutes * 60)
+        # rumps fires immediately, then periodically. Only elapsed time
+        # can authorize an end action, even after a delayed callback.
+        self.timer_deadline = time.monotonic() + minutes * 60
+        self.mode_timer = rumps.Timer(self._timer_expired, 1)
+        self._show_remaining(minutes * 60)
         self.mode_timer.start()
+        # Keep ticking while the menu is being tracked.
+        from Foundation import NSRunLoop, NSRunLoopCommonModes
+        NSRunLoop.currentRunLoop().addTimer_forMode_(
+            self.mode_timer._nstimer, NSRunLoopCommonModes
+        )
         self.cancel_timer_item.title = "Cancel active timer"
         rumps.notification(
             "KeepMeUp timer started",
@@ -229,13 +242,26 @@ class KeepMeUp(rumps.App):
             log(f"Error stopping mode timer: {e}")
         self.mode_timer = None
         self.timer_action = None
+        self.timer_deadline = None
+        self.title = ""
         self.cancel_timer_item.title = "Cancel timer"
         if notification_body:
             rumps.notification("KeepMeUp timer cancelled", notification_body, "")
-        log("Timer cancelled")
+        log("Timer cleared")
         return True
 
+    def _show_remaining(self, seconds):
+        minutes, seconds = divmod(math.ceil(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        self.title = (f"{hours}:" if hours else "") + f"{minutes:02}:{seconds:02}"
+
     def _timer_expired(self, sender):
+        if sender is None or sender is not self.mode_timer:
+            return
+        remaining = self.timer_deadline - time.monotonic()
+        if remaining > 0:
+            self._show_remaining(remaining)
+            return
         action = self.timer_action
         self._cancel_timer()
         self._apply_timer_expiry(action)
@@ -261,7 +287,17 @@ class KeepMeUp(rumps.App):
 
     def _lock_mac(self):
         try:
-            subprocess.run([CGSESSION_PATH, "-suspend"], check=True)
+            if os.path.exists(CGSESSION_PATH):
+                subprocess.run([CGSESSION_PATH, "-suspend"], check=True)
+            else:
+                # Recent macOS releases no longer ship CGSession.
+                login = ctypes.CDLL("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login")
+                lock = login.SACLockScreenImmediate
+                lock.argtypes = []
+                lock.restype = ctypes.c_int
+                status = lock()
+                if status:
+                    raise RuntimeError(f"Screen lock returned {status}")
             log("Mac locked after timer expiry")
         except Exception as e:
             log(f"Error locking Mac: {e}")
@@ -364,7 +400,8 @@ class KeepMeUp(rumps.App):
             self.screen_awake_item.state = False
             self.off_item.state = False
             self._set_icon("icon_device_awake.png", template=True)
-            self.screen_forced_off = False
+            # Explicit mode entry takes precedence over video assertions.
+            self._sleep_display()
             self.idle_timer = rumps.Timer(self._poll_idle, IDLE_POLL_INTERVAL_SECONDS)
             self.idle_timer.start()
             log("Device Awake mode started (caffeinate -i, idle-off polling armed)")
@@ -402,6 +439,15 @@ class KeepMeUp(rumps.App):
 
     # -- idle polling for MODE_DEVICE_AWAKE ---------------------------------
 
+    def _sleep_display(self):
+        try:
+            subprocess.run(["pmset", "displaysleepnow"], check=True)
+            self.screen_forced_off = True
+            log("Requested display sleep")
+        except Exception as e:
+            self.screen_forced_off = False
+            log(f"Error forcing display off: {e}")
+
     def _poll_idle(self, sender):
         if self.mode != MODE_DEVICE_AWAKE:
             return
@@ -413,12 +459,7 @@ class KeepMeUp(rumps.App):
             and idle_seconds >= IDLE_OFF_THRESHOLD_SECONDS
             and can_idle_display()
         ):
-            try:
-                subprocess.run(["pmset", "displaysleepnow"], check=True)
-                self.screen_forced_off = True
-                log(f"Idle {idle_seconds:.0f}s >= {IDLE_OFF_THRESHOLD_SECONDS}s — forced display off")
-            except Exception as e:
-                log(f"Error forcing display off: {e}")
+            self._sleep_display()
         elif self.screen_forced_off and idle_seconds < IDLE_RESET_THRESHOLD_SECONDS:
             # Fresh input detected (macOS already woke the display for us) —
             # re-arm so the next idle stretch forces it off again.
